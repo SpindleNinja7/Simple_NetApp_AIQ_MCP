@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+*token*.json
+aiq_discovery_diagnostics.json
+ASUPDownloads/
