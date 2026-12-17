@@ -1368,6 +1368,7 @@ td.num,th.num{text-align:right}td:first-child{font-weight:600}
 .logv div{padding:0 14px;white-space:pre-wrap}.logv .t{color:var(--text3);margin-right:10px}.logv .w{color:var(--warn)}.logv .e{color:var(--bad)}
 /* toasts */
 /* Help links and the pop-up that opens from them */
+.tw td a{color:var(--accent);text-decoration:none;font-weight:500}.tw td a:hover{text-decoration:underline}.tw td .sep{color:var(--text3)}
 .help-link{display:inline-flex;align-items:center;gap:6px;height:auto;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;vertical-align:baseline}
 .help-link:hover{background:none;text-decoration:underline}
 .help-link .q{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;border:1.5px solid currentColor;font-size:11px;line-height:1}
@@ -1540,6 +1541,12 @@ function say(v,top){if(v==null)return "";
  if(typeof v==="object"){if(typeof v.displayName==="string")return v.url?v.displayName+" ("+v.url+")":v.displayName;
   return Object.entries(flatten(v,"",{})).filter(([k,x])=>x!==""&&x!=null).map(([k,x])=>k+": "+x).join(", ")}
  return String(v)}
+// Every serial number found anywhere in a record (for example inside riskInstances), in order, without repeats.
+function serialsOf(o,out){out=out||[];if(Array.isArray(o))o.forEach(x=>serialsOf(x,out));
+ else if(o&&typeof o==="object")for(const[k,v]of Object.entries(o)){if(/^serial(number|no)?$/i.test(k)&&(typeof v==="string"||typeof v==="number")){const t=String(v);if(t&&!out.includes(t))out.push(t)}else serialsOf(v,out)}
+ return out}
+// Serial number -> hostname from the systems already read for this environment.
+function hostMap(){const m=new Map();((S.env&&S.env.systems)||[]).forEach(x=>{if(x.serial&&(x.hostname||x.clusterName))m.set(String(x.serial),x.hostname||x.clusterName)});return m}
 function flatten(o,p,out){if(o&&typeof o==="object"&&!Array.isArray(o)){const ks=Object.keys(o);if(!ks.length&&p)out[p]="";
  for(const k of ks)flatten(o[k],p?p+"."+k:k,out)}
  else if(Array.isArray(o)){if(o.every(x=>x==null||typeof x!=="object"))out[p]=o.join(", ");else out[p]=say(o,true)}
@@ -1582,6 +1589,13 @@ function buildForm(props,required,skip){const f=Object.keys(props).filter(k=>!sk
 // One sortable, searchable table (max 500 rows on screen; downloads include every row).
 // Numbers are right-aligned; the first column is emphasised; headers stay visible while scrolling.
 function emptyState(title,text){return el("div",{class:"empty"},el("b",{},title),el("p",{},text))}
+// Table cells: "Name (https://link)" lines become a clickable Name, and a bare web address becomes a
+// link too. Only http and https links are made clickable; everything else is shown as plain text.
+function linkify(v){const lines=String(v).split("\n");
+ return lines.map(l=>{let m=/^(.*?)\s*\((https?:\/\/[^\s)]+)\)\s*$/.exec(l);
+  if(m)return '<a href="'+esc(m[2])+'" target="_blank" rel="noopener noreferrer" title="'+esc(m[2])+'">'+esc(ontap(m[1]||m[2]))+'</a>';
+  if(/^https?:\/\/\S+$/.test(l))return '<a href="'+esc(l)+'" target="_blank" rel="noopener noreferrer">'+esc(l)+'</a>';
+  return esc(ontap(l))}).join('<span class="sep"> \u00b7 </span>')}
 function table(host,cols,rows,onExport){host.innerHTML="";let sortC=null,asc=true,filt="";
  const fi=el("input",{type:"search",placeholder:"Search results","aria-label":"Search results",oninput:e=>{filt=e.target.value.toLowerCase();draw()}});
  const info=el("span",{class:"count"});const wrap=el("div",{class:"tw"});
@@ -1594,7 +1608,7 @@ function table(host,cols,rows,onExport){host.innerHTML="";let sortC=null,asc=tru
   if(!r.length){wrap.replaceChildren(emptyState(rows.length?"No rows match your search":"No rows returned","Clear the search box, or poll again with a different scope."));return}
   const isNum=c=>rows.slice(0,50).every(x=>x[c]===""||x[c]==null||typeof x[c]==="number");
   wrap.innerHTML="<table><thead><tr>"+cols.map(c=>"<th data-c=\""+esc(c)+"\" class=\""+(isNum(c)?"num ":"")+(sortC===c?(asc?"asc":"desc"):"")+"\">"+esc(ontap(c))+"</th>").join("")+"</tr></thead><tbody>"+
-  r.slice(0,500).map(x=>"<tr>"+cols.map(c=>"<td class=\""+(typeof x[c]==="number"?"num":"")+"\" title=\""+esc(x[c])+"\">"+esc(typeof x[c]==="number"?x[c].toLocaleString(undefined,{maximumFractionDigits:2}):ontap(x[c]??""))+"</td>").join("")+"</tr>").join("")+"</tbody></table>";
+  r.slice(0,500).map(x=>"<tr>"+cols.map(c=>"<td class=\""+(typeof x[c]==="number"?"num":"")+"\" title=\""+esc(x[c])+"\">"+(typeof x[c]==="number"?esc(x[c].toLocaleString(undefined,{maximumFractionDigits:2})):linkify(x[c]??""))+"</td>").join("")+"</tr>").join("")+"</tbody></table>";
   wrap.querySelectorAll("th").forEach(th=>th.onclick=()=>{const c=th.dataset.c;if(sortC===c)asc=!asc;else{sortC=c;asc=true}draw()})}
  draw()}
 function csvOf(cols,rows){const q=v=>{v=String(v==null?"":v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
@@ -1766,10 +1780,12 @@ function buildToolTab(tool){const sch=tool.inputSchema||{},props=sch.properties|
   return all}
 // Rebuild the results table, export spec and Diagnostics from everything polled so far.
  function rebuild(){const rows=[],colset=new Set();
+  const hosts=hostMap();
   st.results.forEach((r,i)=>{if(!r||r.error)return;const t=st.targets[i];for(const rec of r.recs){const f=flatten(rec,"",{});
-   const row=Object.assign({System:t.label,Platform:t.sys.platform||"",Model:t.sys.model||""},f);
-    Object.defineProperty(row,"__rec",{value:Object.assign({System:t.label,Platform:t.sys.platform||"",Model:t.sys.model||""},rec)});rows.push(row);Object.keys(row).forEach(k=>colset.add(k))}});
-  const first=["System","Platform","Model"];st.cols=first.concat([...colset].filter(k=>!first.includes(k)));st.rows=rows;
+   const sers=serialsOf(rec),ids=sers.length?{"Serial number":sers.join("\n"),Hostname:sers.map(n=>hosts.get(n)||"-").join("\n")}:{};
+    const row=Object.assign({System:t.label,Platform:t.sys.platform||"",Model:t.sys.model||""},ids,f);
+    Object.defineProperty(row,"__rec",{value:Object.assign({System:t.label,Platform:t.sys.platform||"",Model:t.sys.model||""},ids,rec)});rows.push(row);Object.keys(row).forEach(k=>colset.add(k))}});
+  const first=["System","Platform","Model","Serial number","Hostname"].filter(k=>colset.has(k));st.cols=first.concat([...colset].filter(k=>!first.includes(k)));st.rows=rows;
   const exp=exporter(tool.name,()=>st.targets.map((t,i)=>{const r=st.results[i];return{label:t.label,type:t.type,status:r?(r.error?"failed":"ok"):"not run",rows:r&&r.recs?r.recs.length:0,msg:r&&r.error||""}}),
    n=>[["Tool",tool.name],["Generated",new Date().toISOString()],["Build",S.status.build],["Targets polled",st.targets.length],["Rows",n]],()=>st.cols);
   table(tbl,st.cols,rows,exp);
