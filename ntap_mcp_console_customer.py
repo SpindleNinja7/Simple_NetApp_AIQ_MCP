@@ -750,7 +750,9 @@ def build_xlsx(spec):
                 if typ == "n" and isinstance(v, (int, float)) and not isinstance(v, bool):
                     x.append('<c r="%s"><v>%s</v></c>' % (ref, repr(v)))
                 else:
-                    x.append('<c r="%s" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, xml_text(v)))
+                    # Text with line breaks (lists of items) gets the wrap-text style so Excel shows each on its own line.
+                    st = ' s="2"' if "\n" in str(v) else ""
+                    x.append('<c r="%s"%s t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, st, xml_text(v)))
             x.append("</row>")
         x.append("</sheetData>")
         if sh.get("filter", True) and cols and rows:
@@ -782,8 +784,10 @@ def build_xlsx(spec):
               '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
               '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
               '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-              '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
-              '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+              '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+              '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+              '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1">'
+              '<alignment vertical="top" wrapText="1"/></xf></cellXfs>'
               '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -1528,9 +1532,17 @@ function records(d){if(Array.isArray(d))return d.map(x=>typeof x==="object"&&x?x
  if(d&&typeof d==="object"){let best=null;(function w(o,depth){if(depth>3||!o||typeof o!=="object")return;
  for(const v of Object.values(o)){if(Array.isArray(v)&&v.length&&typeof v[0]==="object"){if(!best||v.length>best.length)best=v}else w(v,depth+1)}})(d,0);
  return best||[d]}return [{value:d}]}
+// say() turns a list of objects into readable text instead of raw JSON. At the top level each item
+// goes on its own line; an item with a displayName becomes "Name (link)", any other item becomes
+// "field: value, field: value".
+function say(v,top){if(v==null)return "";
+ if(Array.isArray(v))return v.map(x=>say(x,false)).filter(Boolean).join(top?"\n":"; ");
+ if(typeof v==="object"){if(typeof v.displayName==="string")return v.url?v.displayName+" ("+v.url+")":v.displayName;
+  return Object.entries(flatten(v,"",{})).filter(([k,x])=>x!==""&&x!=null).map(([k,x])=>k+": "+x).join(", ")}
+ return String(v)}
 function flatten(o,p,out){if(o&&typeof o==="object"&&!Array.isArray(o)){const ks=Object.keys(o);if(!ks.length&&p)out[p]="";
  for(const k of ks)flatten(o[k],p?p+"."+k:k,out)}
- else if(Array.isArray(o)){if(o.every(x=>x==null||typeof x!=="object"))out[p]=o.join(", ");else out[p]=JSON.stringify(o)}
+ else if(Array.isArray(o)){if(o.every(x=>x==null||typeof x!=="object"))out[p]=o.join(", ");else out[p]=say(o,true)}
  else out[p||"value"]=o;return out}
 function shape(d,depth=0){if(Array.isArray(d))return "array["+d.length+"]"+(d.length&&depth<2?" of "+JSON.stringify(shape(d[0],depth+1)):"");
  if(d&&typeof d==="object"){if(depth>2)return "object";const o={};for(const k of Object.keys(d).slice(0,15))o[k]=shape(d[k],depth+1);return o}return typeof d}
@@ -1600,7 +1612,7 @@ function dataSpec(cols,rows,targets,about){return{sheets:[{name:"Data",columns:c
 function exporter(name,targetsFn,aboutFn,colsKeep){return async(kind,rows)=>{const cols=colsKeep();const stamp=new Date().toISOString().slice(0,16).replace(/[:T]/g,"-");
  try{if(kind==="xlsx")await saveXlsx(dataSpec(cols,rows,targetsFn(),aboutFn(rows.length)),name+"-"+stamp+".xlsx");
  else if(kind==="csv")saveBlob(new Blob([csvOf(cols,rows)],{type:"text/csv"}),name+"-"+stamp+".csv");
- else saveBlob(new Blob([JSON.stringify(rows,null,2)],{type:"application/json"}),name+"-"+stamp+".json")}catch(e){toast(e.message,"bad")}}}
+ else saveBlob(new Blob([JSON.stringify(rows.map(r=>r.__rec||r),null,2)],{type:"application/json"}),name+"-"+stamp+".json")}catch(e){toast(e.message,"bad")}}}
 // ---------- header / status
 // Refresh the connection pill, the environment chips and the overview page.
 function paintChips(){const e=$("#envsum");e.replaceChildren();const s=S.status;if(!s.env)return;
@@ -1755,7 +1767,8 @@ function buildToolTab(tool){const sch=tool.inputSchema||{},props=sch.properties|
 // Rebuild the results table, export spec and Diagnostics from everything polled so far.
  function rebuild(){const rows=[],colset=new Set();
   st.results.forEach((r,i)=>{if(!r||r.error)return;const t=st.targets[i];for(const rec of r.recs){const f=flatten(rec,"",{});
-   const row=Object.assign({System:t.label,Platform:t.sys.platform||"",Model:t.sys.model||""},f);rows.push(row);Object.keys(row).forEach(k=>colset.add(k))}});
+   const row=Object.assign({System:t.label,Platform:t.sys.platform||"",Model:t.sys.model||""},f);
+    Object.defineProperty(row,"__rec",{value:Object.assign({System:t.label,Platform:t.sys.platform||"",Model:t.sys.model||""},rec)});rows.push(row);Object.keys(row).forEach(k=>colset.add(k))}});
   const first=["System","Platform","Model"];st.cols=first.concat([...colset].filter(k=>!first.includes(k)));st.rows=rows;
   const exp=exporter(tool.name,()=>st.targets.map((t,i)=>{const r=st.results[i];return{label:t.label,type:t.type,status:r?(r.error?"failed":"ok"):"not run",rows:r&&r.recs?r.recs.length:0,msg:r&&r.error||""}}),
    n=>[["Tool",tool.name],["Generated",new Date().toISOString()],["Build",S.status.build],["Targets polled",st.targets.length],["Rows",n]],()=>st.cols);
