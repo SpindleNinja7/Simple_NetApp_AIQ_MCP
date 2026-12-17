@@ -12,6 +12,8 @@ this computer after the first time) and a Digital Advisor personal access token,
 Connect. Tick "save token" only if you want it kept in a local file
 (created with owner-only permissions). The token is never sent to the browser or logged.
 
+Note:  NetApp MCP AIQ is still Beta.
+
 ## Options (environment variables)
 
 - `AIQ_TOKEN` - token to use without typing it in
